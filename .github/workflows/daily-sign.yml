@@ -1,13 +1,14 @@
-name: 龙湖天街自动签到（保留，不推荐）
+name: 龙湖天街自动签到（云端版 · 8~12点随机）
+
+# 云端定时版：不需要电脑或手机开机，由 GitHub 的服务器每天代为执行。
+# 北京时间 8/9/10/11 点各唤醒一次（UTC 0/1/2/3 点），
+# 由「判定今日执行时段」按当天日期挑出唯一一次真正签到，其余三次直接跳过。
+# 这样每天在 8:00~11:15 之间随机，不浪费 Actions 免费时长，也不必长时间 sleep。
 
 on:
-  # 定时任务：每天 9 点触发
-  # UTC 时间：1 点（UTC+8 = 北京时间 9 点）
   schedule:
-    - cron: '0 1 * * *'  # 北京时间 9:00 触发
-
-  # 允许手动触发
-  workflow_dispatch:
+    - cron: '0 0,1,2,3 * * *'  # UTC 0/1/2/3 点 = 北京时间 8/9/10/11 点
+  workflow_dispatch:            # 手动点一次「Run workflow」可立即测试，不受时段限制
 
 permissions:
   contents: read
@@ -19,27 +20,62 @@ concurrency:
 jobs:
   sign-in:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
 
     steps:
+      - name: 判定今日执行时段
+        id: gate
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "手动触发，直接执行"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          DAY=$(date -u +%d)
+          HOUR=$(date -u +%-H)
+          TARGET=$(( (DAY * 7 + 3) % 4 ))
+          echo "今天 UTC ${DAY} 日，当前 UTC ${HOUR} 点；今日目标时段 UTC ${TARGET} 点（北京时间 $((TARGET + 8)) 点）"
+          if [ "$HOUR" -eq "$TARGET" ]; then
+            echo "命中今日时段，继续执行"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "未命中今日时段，跳过（今日由其它时段执行）"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 随机等待 0~15 分钟
+        if: steps.gate.outputs.run == 'true'
+        shell: bash
+        run: |
+          WAIT=$((RANDOM % 900))
+          echo "随机等待 ${WAIT} 秒，避开固定整点"
+          sleep "$WAIT"
+
       - name: 检出代码
+        if: steps.gate.outputs.run == 'true'
         uses: actions/checkout@v4
 
       - name: 设置 Python 环境
+        if: steps.gate.outputs.run == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
+          cache: pip
 
       - name: 安装依赖
+        if: steps.gate.outputs.run == 'true'
         run: |
-          pip install --upgrade pip
+          python -m pip install --upgrade pip
           pip install -r requirements.txt
 
       - name: 执行签到
+        if: steps.gate.outputs.run == 'true'
         env:
+          # 单账号只需填这两个 Secret（仓库 Settings → Secrets and variables → Actions）
           LONGFOR_TOKEN: ${{ secrets.LONGFOR_TOKEN }}
           LONGFOR_DXRISK_TOKEN: ${{ secrets.LONGFOR_DXRISK_TOKEN }}
+          # 以下留空即可，单账号用不到；保留是为了兼容原项目的多账号配置
           LONGFOR_TOKENS_JSON: ${{ secrets.LONGFOR_TOKENS_JSON }}
           LONGFOR_DXRISK_TOKENS_JSON: ${{ secrets.LONGFOR_DXRISK_TOKENS_JSON }}
           SIGN_ACCOUNT_IDS_JSON: ${{ vars.SIGN_ACCOUNT_IDS_JSON }}
@@ -51,15 +87,14 @@ jobs:
           LONGFOR_APP_USER_AGENTS_JSON: ${{ vars.LONGFOR_APP_USER_AGENTS_JSON }}
           BARK_KEY: ${{ secrets.BARK_KEY }}
           BARK_SERVER: ${{ vars.BARK_SERVER }}
-          SAVE_CAPTCHA_IMAGES: 'true'  # 启用图片保存功能
-        run: |
-          python main.py
-      
-      - name: 上传验证码图片
-        if: always()  # 即使签到失败也上传
+          SAVE_CAPTCHA_IMAGES: 'true'
+        run: python main.py
+
+      - name: 上传验证码图片（排查用）
+        if: always() && steps.gate.outputs.run == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: captcha-images-${{ github.run_number }}
           path: captcha_collection/
-          retention-days: 30  # 保留30天
-          if-no-files-found: ignore  # 如果没有文件也不报错
+          retention-days: 30
+          if-no-files-found: ignore
