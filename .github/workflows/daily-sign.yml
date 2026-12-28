@@ -7,7 +7,9 @@ name: 龙湖天街自动签到（云端版 · 8~12点随机）
 
 on:
   schedule:
-    - cron: '0 0,1,2,3 * * *'  # UTC 0/1/2/3 点 = 北京时间 8/9/10/11 点
+    # 避开整点 0 分：GitHub 官方说明整点高负载时排队延迟最严重，且规律性偏强易触发风控。
+    # 改为每时段第 23 分唤醒；「判定今日执行时段」按 UTC 小时判断，不受分钟影响。
+    - cron: '23 0,1,2,3 * * *'  # UTC 0/1/2/3 点 = 北京时间 8/9/10/11 点
   workflow_dispatch:            # 手动点一次「Run workflow」可立即测试，不受时段限制
 
 permissions:
@@ -45,7 +47,8 @@ jobs:
           fi
 
       - name: 随机等待 0~15 分钟
-        if: steps.gate.outputs.run == 'true'
+        # 手动 Run workflow 是测试用途，跳过等待立即执行；只有每日定时任务才随机打散
+        if: steps.gate.outputs.run == 'true' && github.event_name != 'workflow_dispatch'
         shell: bash
         run: |
           WAIT=$((RANDOM % 900))
